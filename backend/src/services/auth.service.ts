@@ -32,7 +32,11 @@ export function signRefreshToken(userId: string) {
 }
 
 export function verifyRefreshToken(token: string) {
-  return jwt.verify(token, REFRESH_SECRET) as { sub: string; typ: string; iat: number; exp: number };
+  try {
+    return jwt.verify(token, REFRESH_SECRET) as { sub: string; typ: string; iat: number; exp: number };
+  } catch (error) {
+    throw new Error('Invalid or expired refresh token');
+  }
 }
 
 export async function findUserByEmail(email: string) {

@@ -1,38 +1,93 @@
 import { Response } from "express";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db";
+import { logger } from "../config/logger";
 import { UpdateKeysSchema } from "../utils/validation";
 import { encryptToBlob } from "../utils/crypto";
 import { AuthedRequest } from "../middlewares/auth";
+import { AuditService } from "../services/audit.service";
+import { asyncHandler, AppError } from "../middlewares/errorHandler";
 
-export async function me(req: AuthedRequest, res: Response) {
-  const user = await prisma.user.findUnique({ where: { id: req.user!.id } });
-  if (!user) return res.status(404).json({ error: "not found" });
-  return res.json({
-    id: user.id,
-    email: user.email,
-    provider: user.provider,
-    createdAt: user.createdAt,
-    lastLoginAt: user.lastLoginAt,
-    // never return encrypted blobs or secrets here
+export const me = asyncHandler(async (req: AuthedRequest, res: Response) => {
+  const user = await prisma.user.findUnique({ 
+    where: { id: req.user!.id },
+    select: {
+      id: true,
+      email: true,
+      provider: true,
+      githubUsername: true,
+      githubAvatarUrl: true,
+      createdAt: true,
+      lastLoginAt: true,
+      updatedAt: true,
+    }
   });
-}
+  
+  if (!user) {
+    throw new AppError(404, 'User not found', 'USER_NOT_FOUND');
+  }
+  
+  return res.json(user);
+});
 
-export async function updateKeys(req: AuthedRequest, res: Response) {
+export const updateKeys = asyncHandler(async (req: AuthedRequest, res: Response) => {
   const parse = UpdateKeysSchema.safeParse(req.body);
-  if (!parse.success) return res.status(400).json({ error: parse.error.flatten() });
+  if (!parse.success) {
+    throw new AppError(400, 'Validation failed', 'VALIDATION_ERROR');
+  }
 
-  const updates: any = {};
-  if (parse.data.githubToken) updates.githubTokenEnc = encryptToBlob(parse.data.githubToken);
-  if (parse.data.llmApiKey) updates.llmApiKeyEnc = encryptToBlob(parse.data.llmApiKey);
+  // Use proper Prisma typing instead of 'any'
+  const updates: Prisma.UserUpdateInput = {};
+  const keyTypes: string[] = [];
 
-  const user = await prisma.user.update({ where: { id: req.user!.id }, data: updates });
-  return res.json({ ok: true, updatedAt: user.updatedAt });
-}
+  if (parse.data.githubToken) {
+    updates.githubTokenEnc = encryptToBlob(parse.data.githubToken);
+    keyTypes.push('github');
+  }
+  
+  if (parse.data.llmApiKey) {
+    updates.llmApiKeyEnc = encryptToBlob(parse.data.llmApiKey);
+    keyTypes.push('llm');
+  }
 
-export async function deleteKeys(req: AuthedRequest, res: Response) {
+  const user = await prisma.user.update({ 
+    where: { id: req.user!.id }, 
+    data: updates 
+  });
+
+  // Audit log
+  await AuditService.logKeyUpdate(req, req.user!.id, keyTypes);
+
+  logger.info({
+    requestId: req.requestId,
+    userId: req.user!.id,
+    keyTypes,
+  }, 'User keys updated');
+
+  return res.json({ 
+    ok: true, 
+    updatedAt: user.updatedAt,
+    keyTypes,
+  });
+});
+
+export const deleteKeys = asyncHandler(async (req: AuthedRequest, res: Response) => {
+  // Fix: Use Prisma.DbNull instead of null for database NULL values
   await prisma.user.update({
     where: { id: req.user!.id },
-    data: { githubTokenEnc: null, llmApiKeyEnc: null },
+    data: { 
+      githubTokenEnc: Prisma.DbNull, 
+      llmApiKeyEnc: Prisma.DbNull 
+    },
   });
+
+  // Audit log
+  await AuditService.logKeyDelete(req, req.user!.id);
+
+  logger.info({
+    requestId: req.requestId,
+    userId: req.user!.id,
+  }, 'User keys deleted');
+
   return res.status(204).send();
-}
+});

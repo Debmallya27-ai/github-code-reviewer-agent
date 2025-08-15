@@ -8,13 +8,91 @@ datasource db {
 }
 
 model User {
-  id             String   @id @default(cuid())
-  email          String   @unique
-  passwordHash   String?  // null for OAuth users
-  provider       String   @default("local")
-  githubTokenEnc Json?    // { ciphertext, iv, tag }
-  llmApiKeyEnc   Json?
-  lastLoginAt    DateTime?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id               String   @id @default(cuid())
+  email            String   @unique
+  passwordHash     String?  // null for OAuth users
+  provider         String   @default("local") // "local" | "github"
+  
+  // GitHub OAuth fields (Phase 3)
+  githubId         String?  @unique // GitHub user ID
+  githubUsername   String?  // GitHub username
+  githubAvatarUrl  String?  // Profile picture
+  githubTokenEnc   Json?    // { ciphertext, iv, tag } - existing
+  
+  // LLM API keys - existing
+  llmApiKeyEnc     Json?
+  
+  // Timestamps
+  lastLoginAt      DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  
+  // Relations
+  repos            Repo[]
+  auditLogs        AuditLog[]
+  
+  @@map("users")
+}
+
+// Repository management (for Phase 3)
+model Repo {
+  id                 String   @id @default(cuid())
+  userId             String
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // GitHub repository data
+  githubRepoId       BigInt   // GitHub's internal repo ID
+  fullName           String   // "owner/repo-name"
+  private            Boolean  
+  defaultBranch      String   @default("main")
+  
+  // Webhook configuration
+  webhookId          BigInt?  // GitHub webhook ID
+  webhookSecretEnc   Json?    // Encrypted webhook secret for HMAC verification
+  monitoringEnabled  Boolean  @default(false)
+  
+  // Guidelines (for future phases)
+  guidelinesUrl      String?  // URL to guidelines file in repo
+  customGuidelines   String?  // Custom guidelines text
+  
+  // Timestamps
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  
+  // Unique constraint: one repo per user
+  @@unique([userId, githubRepoId])
+  @@index([userId])
+  @@index([githubRepoId])
+  @@map("repos")
+}
+
+// Audit logging for security & compliance
+model AuditLog {
+  id           String   @id @default(cuid())
+  userId       String?  // nullable for system actions
+  user         User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  
+  // Action details
+  action       String   // "login", "register", "update_keys", "repo_monitor", etc.
+  resourceType String?  // "user", "repo", "webhook"
+  resourceId   String?  // ID of the affected resource
+  
+  // Request context
+  requestId    String   // Correlation ID for tracing
+  ipAddress    String?
+  userAgent    String?
+  
+  // Additional context
+  metadata     Json?    // Extra details about the action
+  success      Boolean  @default(true)
+  errorMessage String?  // If success = false
+  
+  // Timestamp
+  createdAt    DateTime @default(now())
+  
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+  @@index([requestId])
+  @@map("audit_logs")
 }
